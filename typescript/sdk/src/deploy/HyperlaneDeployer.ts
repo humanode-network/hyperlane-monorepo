@@ -459,14 +459,31 @@ export abstract class HyperlaneDeployer<
     const signer = this.multiProvider.getSigner(chain);
     const artifact = await getZKSyncArtifactByContractName(contractName);
 
-    const contract = await this.multiProvider.handleDeploy(
-      chain,
-      factory,
-      constructorArgs,
-      artifact,
-    );
+    // On plain EVM chains the creation and the initialization are sent back
+    // to back, to land in the same block: a contract left uninitialized for
+    // even a few seconds is anyone's to initialize, and own.
+    const { protocol } = this.multiProvider.getChainMetadata(chain);
+    const initializeWithDeploy =
+      !!initializeArgs && !isZKSyncChain && protocol !== ProtocolType.Tron;
 
-    if (initializeArgs) {
+    const contract = initializeWithDeploy
+      ? await this.multiProvider.handleDeployAndInitialize(
+          chain,
+          factory,
+          constructorArgs,
+          {
+            fnSignature: this.initializeFnSignature(contractName),
+            args: initializeArgs,
+          },
+        )
+      : await this.multiProvider.handleDeploy(
+          chain,
+          factory,
+          constructorArgs,
+          artifact,
+        );
+
+    if (initializeArgs && !initializeWithDeploy) {
       if (
         await isInitialized(
           this.multiProvider.getProvider(chain),

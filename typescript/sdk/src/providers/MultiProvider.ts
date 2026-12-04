@@ -6,6 +6,7 @@ import {
   ContractTransaction,
   PopulatedTransaction,
   Signer,
+  Wallet,
   providers,
 } from 'ethers';
 import { Logger } from 'pino';
@@ -51,6 +52,10 @@ type Provider = providers.Provider | ZKSyncProvider;
 
 const DEFAULT_CONFIRMATION_TIMEOUT_MS = 300_000;
 const DEFAULT_MIN_CONFIRMATION_TIMEOUT_MS = 300_000;
+// The gas limit of an initialize transaction sent together with its contract's
+// creation (handleDeployAndInitialize), which cannot be estimated. Several
+// times what the initializers of the core and of the token routers use.
+export const PAIRED_INITIALIZE_GAS_LIMIT = 1_500_000;
 const INITIAL_RECEIPT_POLL_INTERVAL_MS = 100;
 
 // Preserve ethers' replacement detection while polling its non-blocking
@@ -442,6 +447,155 @@ export class MultiProvider<MetaExt = {}> extends ChainMetadataManager<MetaExt> {
     const { deploymentGasLimitFallback: _, ...overrides } =
       this.getChainMetadata(chainNameOrId)?.transactionOverrides ?? {};
     return overrides;
+  }
+
+  /**
+   * Deploys a contract and initializes it with two transactions sent back to
+   * back, one after the other from the same account and at the same fees, without waiting for the
+   * creation to be mined first, so that both land in the same block.
+   *
+   * A contract that is created and only then initialized, a few seconds
+   * later, is anyone's to initialize in between: whoever calls `initialize`
+   * first owns it. Sent this way, the only transactions that can run between
+   * the two are ones already ordered between them in that block.
+   *
+   * The initialize transaction's gas cannot be estimated, the contract not
+   * existing yet; it is sent with `PAIRED_INITIALIZE_GAS_LIMIT`, or the
+   * chain's `transactionOverrides.gasLimit`.
+   *
+   * Not for ZkSync or Tron, whose deployments go through their own deployers.
+   *
+   * @throws if either transaction fails, unless the initialization failed
+   * because the contract's constructor disabled its initializers; any other
+   * initialization that fails after a creation that succeeded means someone
+   * else may have initialized the contract, which must not be used
+   */
+  async handleDeployAndInitialize<F extends ContractFactory>(
+    chainNameOrId: ChainNameOrId,
+    factory: F,
+    params: Parameters<F['deploy']>,
+    initialize: { fnSignature: string; args: readonly unknown[] },
+  ): Promise<Awaited<ReturnType<F['deploy']>>> {
+    const overrides = this.getTransactionOverrides(chainNameOrId);
+    const signer = this.getSigner(chainNameOrId);
+    const metadata = this.getChainMetadata(chainNameOrId);
+    const { protocol, technicalStack, contractsVariant } = metadata;
+    assert(
+      technicalStack !== ChainTechnicalStack.ZkSync &&
+        protocol !== ProtocolType.Tron,
+      `handleDeployAndInitialize does not support ${metadata.name}`,
+    );
+
+    const resolved =
+      contractsVariant === 'paris'
+        ? await this.resolveParisFactory(factory)
+        : factory;
+    const contractFactory = resolved.connect(signer);
+
+    const rawOverrides = metadata.transactionOverrides ?? {};
+    let deployGasLimit: BigNumber;
+    try {
+      deployGasLimit = addBufferToGasLimit(
+        await signer.estimateGas(
+          contractFactory.getDeployTransaction(...params),
+        ),
+      );
+    } catch (e) {
+      const fallback =
+        rawOverrides.deploymentGasLimitFallback ?? overrides.gasLimit;
+      if (fallback == null) throw e;
+      deployGasLimit = BigNumber.from(fallback);
+    }
+
+    const contract = await contractFactory.deploy(...params, {
+      ...overrides,
+      gasLimit: deployGasLimit,
+    });
+    const deployTx = contract.deployTransaction;
+    assert(deployTx, 'Deploy transaction missing');
+
+    // A signer that holds its key numbers its own transactions, from the
+    // node's count of them: the initialization is given the creation's nonce
+    // plus one, rather than trusting that count to include the creation
+    // already. A signer whose transactions the node signs has them numbered by
+    // the node as they arrive, the creation first.
+    const signsLocally =
+      signer instanceof Wallet ||
+      typeof (signer as { _signingKey?: unknown })._signingKey === 'function';
+    const initializeNonce = signsLocally ? { nonce: deployTx.nonce + 1 } : {};
+
+    // The same fees as the creation, so that no transaction can be ordered
+    // between the two by paying a fee between theirs.
+    const fees =
+      deployTx.maxFeePerGas != null && deployTx.maxPriorityFeePerGas != null
+        ? {
+            type: 2,
+            maxFeePerGas: deployTx.maxFeePerGas,
+            maxPriorityFeePerGas: deployTx.maxPriorityFeePerGas,
+          }
+        : { gasPrice: deployTx.gasPrice };
+
+    // Sent as a plain transaction: a call through the ethers contract object
+    // would wait for the creation to be mined before sending.
+    let initializeTx: providers.TransactionResponse | undefined;
+    let initializeError: unknown;
+    try {
+      initializeTx = await signer.sendTransaction({
+        gasLimit: PAIRED_INITIALIZE_GAS_LIMIT,
+        ...overrides,
+        ...fees,
+        to: contract.address,
+        data: contract.interface.encodeFunctionData(
+          initialize.fnSignature,
+          initialize.args,
+        ),
+        ...initializeNonce,
+      });
+    } catch (e) {
+      initializeError = e;
+    }
+
+    const deployReceipt = await this.handleTx(chainNameOrId, deployTx);
+    let initializeReceipt: ContractReceipt | undefined;
+    if (initializeTx) {
+      try {
+        initializeReceipt = await this.handleTx(chainNameOrId, initializeTx);
+      } catch (e) {
+        initializeError = e;
+      }
+    }
+
+    if (!initializeReceipt) {
+      // OpenZeppelin's Initializable keeps its version in the first storage
+      // slot: 255 only when the constructor disabled the initializers, which
+      // nobody's `initialize` can produce. Such a contract needs none.
+      const initialized = BigNumber.from(
+        await this.getProvider(chainNameOrId).getStorageAt(
+          contract.address,
+          '0x0',
+        ),
+      );
+      if (initialized.eq(255)) {
+        this.logger.debug(
+          `Contract at ${contract.address} on ${metadata.name} has its initializers disabled by its constructor; not initialized`,
+        );
+        return contract as Awaited<ReturnType<F['deploy']>>;
+      }
+      throw new Error(
+        `The contract at ${contract.address} on ${metadata.name} was created (${deployTx.hash}) but its ${initialize.fnSignature} ${initializeTx ? `(${initializeTx.hash}) ` : ''}was not sent or failed. Whoever initializes that contract owns it: it must not be used. Cause: ${initializeError}`,
+      );
+    }
+    if (deployReceipt.blockNumber === initializeReceipt.blockNumber) {
+      this.logger.debug(
+        `Contract at ${contract.address} on ${metadata.name} created and initialized in block ${deployReceipt.blockNumber}`,
+      );
+    } else {
+      this.logger.warn(
+        `Contract at ${contract.address} on ${metadata.name} was created in block ${deployReceipt.blockNumber} and initialized by us in block ${initializeReceipt.blockNumber}, not the same block`,
+      );
+    }
+
+    return contract as Awaited<ReturnType<F['deploy']>>;
   }
 
   /**
