@@ -1,6 +1,6 @@
 {
   "name": "@humanode-hyperlane/rebalancer",
-  "version": "1029.1.4",
+  "version": "1029.1.5",
   "description": "Hyperlane Warp Route Collateral Rebalancer Service",
   "keywords": [
     "blockchain",

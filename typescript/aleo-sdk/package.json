@@ -1,6 +1,6 @@
 {
   "name": "@humanode-hyperlane/aleo-sdk",
-  "version": "1045.2.8",
+  "version": "1045.2.9",
   "description": "Hyperlane TypeScript SDK for the Aleo Hyperlane SDK module",
   "keywords": [
     "aleo",

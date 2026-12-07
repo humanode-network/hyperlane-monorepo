@@ -1,6 +1,6 @@
 {
   "name": "@humanode-hyperlane/utils",
-  "version": "1045.2.8",
+  "version": "1045.2.9",
   "description": "General utilities and types for the Hyperlane network",
   "keywords": [
     "Hyperlane",

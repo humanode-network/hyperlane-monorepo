@@ -1,6 +1,6 @@
 {
   "name": "@humanode-hyperlane/starknet-sdk",
-  "version": "1030.0.9",
+  "version": "1030.0.10",
   "description": "Hyperlane TypeScript SDK for Starknet artifact API support",
   "keywords": [
     "blockchain",

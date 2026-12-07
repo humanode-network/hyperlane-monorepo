@@ -1,6 +1,6 @@
 {
   "name": "@humanode-hyperlane/relayer",
-  "version": "1004.1.4",
+  "version": "1004.1.5",
   "description": "Hyperlane Message Relayer Service",
   "keywords": [
     "blockchain",
