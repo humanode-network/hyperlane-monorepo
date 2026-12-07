@@ -100,6 +100,12 @@ contract PredicateRouterWrapperForkTest is Test {
         );
         baseFork = vm.createFork(baseRpcUrl);
         vm.selectFork(baseFork);
+        // Base makes a block every 0.2 seconds, and the nodes behind a public
+        // RPC do not all have the newest one yet: a fork at the head fails
+        // with "block not found" whenever the next request reaches a node
+        // that is behind. The fork is moved 25 blocks, 5 seconds, back,
+        // which every node has and none has pruned.
+        vm.rollFork(block.number - 25);
 
         // Verify the registry exists on this fork
         uint256 codeSize;
