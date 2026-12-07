@@ -31,6 +31,7 @@ describe('MultiProvider.handleDeployAndInitialize', () => {
       from: string;
       to: string | null;
       nonce: string;
+      gasPrice?: string;
       maxFeePerGas: string;
       maxPriorityFeePerGas: string;
     }[];
@@ -106,7 +107,7 @@ describe('MultiProvider.handleDeployAndInitialize', () => {
     expect(await contract.symbol()).to.equal('TEST');
   });
 
-  it('numbers the initialization after the creation for a signer holding its key', async () => {
+  it('signs both before sending either for a signer holding its key', async () => {
     // A wallet with its own key, where the other tests' signer has the node
     // sign for it.
     const wallet = hre.ethers.Wallet.createRandom().connect(
@@ -139,7 +140,60 @@ describe('MultiProvider.handleDeployAndInitialize', () => {
     const contract = await deploying;
     const block = await hre.ethers.provider.getBlock('latest');
     expect(block.transactions.length).to.equal(2);
+    expect(block.transactions[0]).to.equal(contract.deployTransaction.hash);
+    expect(initialization.to?.toLowerCase()).to.equal(
+      contract.address.toLowerCase(),
+    );
     expect(await contract.owner()).to.equal(owner);
+  });
+
+  it("gives the initialization the creation's fees on a chain with a gas price override", async () => {
+    // A chain whose metadata fixes a legacy gas price, as Humanode's does:
+    // the initialization takes the creation's fees, in the creation's
+    // transaction type, and not the override beside them.
+    const gasPrice = hre.ethers.utils.parseUnits('100', 'gwei');
+    for (const local of [false, true]) {
+      const from = local
+        ? hre.ethers.Wallet.createRandom().connect(hre.ethers.provider)
+        : signer;
+      if (local) {
+        await (
+          await signer.sendTransaction({
+            to: await from.getAddress(),
+            value: hre.ethers.utils.parseEther('10'),
+          })
+        ).wait();
+      }
+      const overridden = MultiProvider.createTestMultiProvider({
+        signer: from,
+      });
+      overridden.metadata[TestChainName.test1] = {
+        ...overridden.metadata[TestChainName.test1],
+        transactionOverrides: { gasPrice: gasPrice.toString() },
+      };
+      await send('evm_setAutomine', [false]);
+      const deploying = overridden.handleDeployAndInitialize(
+        TestChainName.test1,
+        new HypERC20__factory(from),
+        constructorArgs(),
+        { fnSignature: INITIALIZE, args: initializeArgs() },
+      );
+      await waitForPending(2);
+      const [creation, initialization] = await pendingTransactions();
+      // The node signs a legacy transaction for its own account; a wallet
+      // signs a type 2 one with both fees at the gas price.
+      const fee = (tx: { gasPrice?: string; maxFeePerGas?: string }) =>
+        hre.ethers.BigNumber.from(tx.maxFeePerGas ?? tx.gasPrice);
+      expect(fee(creation).eq(gasPrice)).to.be.true;
+      expect(fee(initialization).eq(gasPrice)).to.be.true;
+      expect(initialization.maxPriorityFeePerGas).to.equal(
+        creation.maxPriorityFeePerGas,
+      );
+      await send('evm_mine');
+      const contract = await deploying;
+      expect(await contract.owner()).to.equal(owner);
+      await send('evm_setAutomine', [true]);
+    }
   });
 
   it('leaves no room for an outsider who pays more in the same block', async () => {

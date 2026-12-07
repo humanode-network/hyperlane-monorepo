@@ -8,6 +8,7 @@ import {
   Signer,
   Wallet,
   providers,
+  utils,
 } from 'ethers';
 import { Logger } from 'pino';
 import {
@@ -450,9 +451,10 @@ export class MultiProvider<MetaExt = {}> extends ChainMetadataManager<MetaExt> {
   }
 
   /**
-   * Deploys a contract and initializes it with two transactions sent back to
-   * back, one after the other from the same account and at the same fees, without waiting for the
-   * creation to be mined first, so that both land in the same block.
+   * Deploys a contract and initializes it with two transactions from the same
+   * account at the same fees, sent without waiting for the creation to be
+   * mined first, so that both land in the same block. A signer that holds its
+   * key signs both before sending either and sends them at the same moment.
    *
    * A contract that is created and only then initialized, a few seconds
    * later, is anyone's to initialize in between: whoever calls `initialize`
@@ -507,52 +509,112 @@ export class MultiProvider<MetaExt = {}> extends ChainMetadataManager<MetaExt> {
       deployGasLimit = BigNumber.from(fallback);
     }
 
-    const contract = await contractFactory.deploy(...params, {
-      ...overrides,
-      gasLimit: deployGasLimit,
+    // The chain's overrides without their fees: the initialization takes the
+    // creation's own, in the creation's transaction type.
+    const {
+      gasPrice: _gasPrice,
+      maxFeePerGas: _maxFeePerGas,
+      maxPriorityFeePerGas: _maxPriorityFeePerGas,
+      type: _type,
+      ...overridesWithoutFees
+    } = overrides;
+    // The same fees as the creation, so that no transaction can be ordered
+    // between the two by paying a fee between theirs.
+    const feesOf = (
+      tx: Pick<
+        providers.TransactionRequest,
+        'gasPrice' | 'maxFeePerGas' | 'maxPriorityFeePerGas'
+      >,
+    ) =>
+      tx.maxFeePerGas != null && tx.maxPriorityFeePerGas != null
+        ? {
+            type: 2,
+            maxFeePerGas: tx.maxFeePerGas,
+            maxPriorityFeePerGas: tx.maxPriorityFeePerGas,
+          }
+        : { gasPrice: tx.gasPrice };
+    const initializeRequest = (to: string): providers.TransactionRequest => ({
+      gasLimit: PAIRED_INITIALIZE_GAS_LIMIT,
+      ...overridesWithoutFees,
+      to,
+      data: contractFactory.interface.encodeFunctionData(
+        initialize.fnSignature,
+        initialize.args,
+      ),
     });
-    const deployTx = contract.deployTransaction;
-    assert(deployTx, 'Deploy transaction missing');
 
-    // A signer that holds its key numbers its own transactions, from the
-    // node's count of them: the initialization is given the creation's nonce
-    // plus one, rather than trusting that count to include the creation
-    // already. A signer whose transactions the node signs has them numbered by
-    // the node as they arrive, the creation first.
+    let contract: Contract;
+    let deployTx: providers.TransactionResponse;
+    let initializeTx: providers.TransactionResponse | undefined;
+    let initializeError: unknown;
+
     const signsLocally =
       signer instanceof Wallet ||
       typeof (signer as { _signingKey?: unknown })._signingKey === 'function';
-    const initializeNonce = signsLocally ? { nonce: deployTx.nonce + 1 } : {};
-
-    // The same fees as the creation, so that no transaction can be ordered
-    // between the two by paying a fee between theirs.
-    const fees =
-      deployTx.maxFeePerGas != null && deployTx.maxPriorityFeePerGas != null
-        ? {
-            type: 2,
-            maxFeePerGas: deployTx.maxFeePerGas,
-            maxPriorityFeePerGas: deployTx.maxPriorityFeePerGas,
-          }
-        : { gasPrice: deployTx.gasPrice };
-
-    // Sent as a plain transaction: a call through the ethers contract object
-    // would wait for the creation to be mined before sending.
-    let initializeTx: providers.TransactionResponse | undefined;
-    let initializeError: unknown;
-    try {
-      initializeTx = await signer.sendTransaction({
-        gasLimit: PAIRED_INITIALIZE_GAS_LIMIT,
+    if (signsLocally) {
+      // A signer that holds its key: both transactions are numbered, priced
+      // and signed before either is sent, the initialization at the
+      // creation's nonce plus one, and then sent at the same moment, so that
+      // nothing of ours runs between the two sends.
+      assert(signer.provider, `No provider for ${metadata.name}'s signer`);
+      const deployRequest = await signer.populateTransaction({
+        ...contractFactory.getDeployTransaction(...params),
         ...overrides,
-        ...fees,
-        to: contract.address,
-        data: contract.interface.encodeFunctionData(
-          initialize.fnSignature,
-          initialize.args,
-        ),
-        ...initializeNonce,
+        gasLimit: deployGasLimit,
       });
-    } catch (e) {
-      initializeError = e;
+      assert(deployRequest.nonce != null, 'Deploy transaction has no nonce');
+      const nonce = BigNumber.from(deployRequest.nonce).toNumber();
+      const address = utils.getContractAddress({
+        from: await signer.getAddress(),
+        nonce,
+      });
+      const signedDeploy = await signer.signTransaction(deployRequest);
+      const signedInitialize = await signer.signTransaction({
+        ...initializeRequest(address),
+        ...feesOf(deployRequest),
+        chainId: deployRequest.chainId,
+        nonce: nonce + 1,
+      });
+      const [deploySent, initializeSent] = await Promise.allSettled([
+        signer.provider.sendTransaction(signedDeploy),
+        signer.provider.sendTransaction(signedInitialize),
+      ]);
+      if (deploySent.status === 'rejected') throw deploySent.reason;
+      deployTx = deploySent.value;
+      if (initializeSent.status === 'fulfilled') {
+        initializeTx = initializeSent.value;
+      } else {
+        // A node that the initialization reached before the creation may have
+        // refused it for its nonce: the creation is with the node now, so the
+        // same signed transaction is sent once more.
+        try {
+          initializeTx =
+            await signer.provider.sendTransaction(signedInitialize);
+        } catch (e) {
+          initializeError = e;
+        }
+      }
+      contract = contractFactory.attach(address);
+      utils.defineReadOnly(contract, 'deployTransaction', deployTx);
+    } else {
+      // A signer whose transactions the node signs has them numbered by the
+      // node as they arrive, the creation first. The initialization is sent
+      // as a plain transaction: a call through the ethers contract object
+      // would wait for the creation to be mined before sending.
+      contract = await contractFactory.deploy(...params, {
+        ...overrides,
+        gasLimit: deployGasLimit,
+      });
+      deployTx = contract.deployTransaction;
+      assert(deployTx, 'Deploy transaction missing');
+      try {
+        initializeTx = await signer.sendTransaction({
+          ...initializeRequest(contract.address),
+          ...feesOf(deployTx),
+        });
+      } catch (e) {
+        initializeError = e;
+      }
     }
 
     const deployReceipt = await this.handleTx(chainNameOrId, deployTx);
