@@ -43,10 +43,6 @@ jobs:
   humanode-sdk-e2e-run:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    env:
-      HUMANODE_PEER_RELEASE: v0.0.0-it6-2026-10-20
-      HUMANODE_PEER_ARCHIVE: humanode-peer-x86_64-unknown-linux-gnu-ubuntu2404.tar.gz
-      HUMANODE_PEER_ARCHIVE_SHA256: 050030da1926854a4c666f082ce8335deb840ec55dd7bee07ca6fd35900917c7
     steps:
       - uses: actions/checkout@v7
         with:
@@ -58,19 +54,19 @@ jobs:
         with:
           build-filter: '@humanode-hyperlane/sdk...'
 
-      - name: Download the Humanode peer
-        run: |
-          mkdir -p "$RUNNER_TEMP/humanode-peer"
-          cd "$RUNNER_TEMP/humanode-peer"
-          curl -sSfL -o "$HUMANODE_PEER_ARCHIVE" \
-            "https://github.com/humanode-network/humanode/releases/download/$HUMANODE_PEER_RELEASE/$HUMANODE_PEER_ARCHIVE"
-          echo "$HUMANODE_PEER_ARCHIVE_SHA256  $HUMANODE_PEER_ARCHIVE" | sha256sum --check
-          tar -xzf "$HUMANODE_PEER_ARCHIVE"
-          ./humanode-peer --version
-          echo "HUMANODE_PEER_PATH=$RUNNER_TEMP/humanode-peer/humanode-peer" >> "$GITHUB_ENV"
+      # Installs the peer Humanode mainnet runs, through Humanode Distribution,
+      # which checks the files against its manifest. The test starts it as a
+      # development chain.
+      - name: Install the Humanode peer
+        uses: humanode-network/distribution-action@v1
+        with:
+          package-display-name: Humanode Mainnet
+          install-dir: /opt/humanode
 
       - name: SDK e2e tests on a Humanode peer
         run: pnpm -C typescript/sdk test:humanode:e2e
+        env:
+          HUMANODE_PEER_PATH: /opt/humanode/humanode-peer
 
   aleo-sdk-e2e-matrix:
     runs-on: ubuntu-24.04
