@@ -648,12 +648,12 @@ contract PredicateRouterWrapperForkTest is Test {
 }
 
 /**
- * @title PredicateRouterWrapperForkIntegrationTest
+ * @title PredicateRouterWrapperIntegrationForkTest
  * @notice Integration tests demonstrating full flow on Base fork with real cryptographic validation
  * @dev Cancun EVM version required to avoid `NotActivated` errors on Base fork
  * forge-config: default.evm_version = "cancun"
  */
-contract PredicateRouterWrapperForkIntegrationTest is
+contract PredicateRouterWrapperIntegrationForkTest is
     PredicateRouterWrapperForkTest
 {
     using TypeCasts for address;
