@@ -10,6 +10,7 @@ import {
 } from '@humanode-hyperlane/core';
 
 import { TestChainName } from '../consts/testChains.js';
+import { ChainTechnicalStack } from '../metadata/chainMetadataTypes.js';
 
 import { MultiProvider } from './MultiProvider.js';
 
@@ -145,6 +146,56 @@ describe('MultiProvider.handleDeployAndInitialize', () => {
       contract.address.toLowerCase(),
     );
     expect(await contract.owner()).to.equal(owner);
+  });
+
+  it('hands the creation to a Substrate node before the initialization', async () => {
+    // A provider of the test's own, whose sends can be watched.
+    const provider = new hre.ethers.providers.Web3Provider(
+      hre.network.provider as any,
+    );
+    const wallet = hre.ethers.Wallet.createRandom().connect(provider);
+    await (
+      await signer.sendTransaction({
+        to: wallet.address,
+        value: hre.ethers.utils.parseEther('10'),
+      })
+    ).wait();
+    const substrate = MultiProvider.createTestMultiProvider({
+      signer: wallet,
+    });
+    substrate.metadata[TestChainName.test1] = {
+      ...substrate.metadata[TestChainName.test1],
+      technicalStack: ChainTechnicalStack.PolkadotSubstrate,
+    };
+    // The order the node is sent the two in.
+    const sent: string[] = [];
+    const sendTransaction = provider.sendTransaction.bind(provider);
+    provider.sendTransaction = async (signed) => {
+      const hash = hre.ethers.utils.keccak256(await signed);
+      const response = await sendTransaction(signed);
+      sent.push(hash);
+      return response;
+    };
+    await send('evm_setAutomine', [false]);
+    try {
+      const deploying = substrate.handleDeployAndInitialize(
+        TestChainName.test1,
+        new HypERC20__factory(wallet),
+        constructorArgs(),
+        { fnSignature: INITIALIZE, args: initializeArgs() },
+      );
+      await waitForPending(2);
+      await send('evm_mine');
+      const contract = await deploying;
+      // The node had accepted the creation before the initialization was
+      // sent, and both are in one block.
+      expect(sent[0]).to.equal(contract.deployTransaction.hash);
+      const block = await hre.ethers.provider.getBlock('latest');
+      expect(block.transactions).to.deep.equal(sent);
+      expect(await contract.owner()).to.equal(owner);
+    } finally {
+      provider.sendTransaction = sendTransaction;
+    }
   });
 
   it("gives the initialization the creation's fees on a chain with a gas price override", async () => {

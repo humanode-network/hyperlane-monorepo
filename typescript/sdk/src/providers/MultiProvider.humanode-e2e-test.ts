@@ -11,7 +11,10 @@ import {
 } from '@humanode-hyperlane/core';
 import { ProtocolType } from '@humanode-hyperlane/utils';
 
-import { ChainMetadata } from '../metadata/chainMetadataTypes.js';
+import {
+  ChainMetadata,
+  ChainTechnicalStack,
+} from '../metadata/chainMetadataTypes.js';
 
 import { MultiProvider } from './MultiProvider.js';
 
@@ -98,6 +101,7 @@ describe('MultiProvider.handleDeployAndInitialize on a Humanode peer', function 
       blocks: { confirmations: 1, estimateBlockTime: 6 },
       // Humanode's EVM is before Cancun: the contracts built for Paris.
       contractsVariant: 'paris',
+      technicalStack: ChainTechnicalStack.PolkadotSubstrate,
       transactionOverrides: { gasPrice: HUMANODE_GAS_PRICE },
     };
     multiProvider = new MultiProvider(

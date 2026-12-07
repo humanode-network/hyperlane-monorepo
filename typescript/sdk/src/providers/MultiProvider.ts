@@ -454,7 +454,8 @@ export class MultiProvider<MetaExt = {}> extends ChainMetadataManager<MetaExt> {
    * Deploys a contract and initializes it with two transactions from the same
    * account at the same fees, sent without waiting for the creation to be
    * mined first, so that both land in the same block. A signer that holds its
-   * key signs both before sending either and sends them at the same moment.
+   * key signs both before sending either and sends them at the same moment; on
+   * a Substrate chain the creation is handed to the node first.
    *
    * A contract that is created and only then initialized, a few seconds
    * later, is anyone's to initialize in between: whoever calls `initialize`
@@ -554,8 +555,9 @@ export class MultiProvider<MetaExt = {}> extends ChainMetadataManager<MetaExt> {
     if (signsLocally) {
       // A signer that holds its key: both transactions are numbered, priced
       // and signed before either is sent, the initialization at the
-      // creation's nonce plus one, and then sent at the same moment, so that
-      // nothing of ours runs between the two sends.
+      // creation's nonce plus one, and then sent at the same moment, or one
+      // right after the other on a Substrate chain, so that nothing of ours
+      // runs between the two sends.
       assert(signer.provider, `No provider for ${metadata.name}'s signer`);
       const deployRequest = await signer.populateTransaction({
         ...contractFactory.getDeployTransaction(...params),
@@ -575,23 +577,39 @@ export class MultiProvider<MetaExt = {}> extends ChainMetadataManager<MetaExt> {
         chainId: deployRequest.chainId,
         nonce: nonce + 1,
       });
-      const [deploySent, initializeSent] = await Promise.allSettled([
-        signer.provider.sendTransaction(signedDeploy),
-        signer.provider.sendTransaction(signedInitialize),
-      ]);
-      if (deploySent.status === 'rejected') throw deploySent.reason;
-      deployTx = deploySent.value;
-      if (initializeSent.status === 'fulfilled') {
-        initializeTx = initializeSent.value;
-      } else {
-        // A node that the initialization reached before the creation may have
-        // refused it for its nonce: the creation is with the node now, so the
-        // same signed transaction is sent once more.
+      if (technicalStack === ChainTechnicalStack.PolkadotSubstrate) {
+        // A Substrate node keeps a transaction whose nonce is ahead of its
+        // account to itself until the one before it arrives, and only then
+        // passes it on to the block authors: an initialization that reaches
+        // the node before the creation is authored blocks later. The creation
+        // is therefore with the node first, and the initialization, signed
+        // already, follows it at once.
+        deployTx = await signer.provider.sendTransaction(signedDeploy);
         try {
           initializeTx =
             await signer.provider.sendTransaction(signedInitialize);
         } catch (e) {
           initializeError = e;
+        }
+      } else {
+        const [deploySent, initializeSent] = await Promise.allSettled([
+          signer.provider.sendTransaction(signedDeploy),
+          signer.provider.sendTransaction(signedInitialize),
+        ]);
+        if (deploySent.status === 'rejected') throw deploySent.reason;
+        deployTx = deploySent.value;
+        if (initializeSent.status === 'fulfilled') {
+          initializeTx = initializeSent.value;
+        } else {
+          // A node that the initialization reached before the creation may
+          // have refused it for its nonce: the creation is with the node now,
+          // so the same signed transaction is sent once more.
+          try {
+            initializeTx =
+              await signer.provider.sendTransaction(signedInitialize);
+          } catch (e) {
+            initializeError = e;
+          }
         }
       }
       contract = contractFactory.attach(address);
