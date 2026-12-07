@@ -175,6 +175,7 @@
     "test:exports": "pnpm build && mocha --config .mocharc.json './test/**/*.test.ts' --exit",
     "test:unit": "mocha --config .mocharc.json './src/**/*.test.ts' --exit",
     "test:hardhat": "NODE_OPTIONS='--import tsx/esm' hardhat --config hardhat.config.cts test $(find ./src -name \"*.hardhat-test.ts\")",
+    "test:humanode:e2e": "mocha --config .mocharc.json './src/**/*.humanode-e2e-test.ts' --exit",
     "test:foundry": "./scripts/foundry-test.sh"
   },
   "dependencies": {
