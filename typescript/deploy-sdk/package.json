@@ -1,6 +1,6 @@
 {
   "name": "@humanode-hyperlane/deploy-sdk",
-  "version": "1011.0.5",
+  "version": "1011.0.6",
   "description": "Deployer SDK for the Hyperlane Protocol",
   "license": "Apache-2.0",
   "repository": "https://github.com/humanode-network/hyperlane-monorepo",

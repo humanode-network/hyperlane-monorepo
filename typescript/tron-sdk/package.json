@@ -1,6 +1,6 @@
 {
   "name": "@humanode-hyperlane/tron-sdk",
-  "version": "1026.0.6",
+  "version": "1026.0.7",
   "description": "Hyperlane TypeScript SDK for Tron",
   "keywords": [
     "blockchain",

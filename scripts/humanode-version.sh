@@ -15,6 +15,12 @@
 # the new versions. `solidity/bytecodeversion.sh` subtracts the 1000 again, so
 # the contracts keep upstream's version.
 #
+# The contracts package, `@humanode-hyperlane/core`, is the exception to the
+# patch bumped by hand: its version is written into the bytecode of every
+# contract, so it stays at upstream's (1012.3.0 for 12.3.0) for as long as the
+# contracts are upstream's, and a second release of ours leaves it as it is,
+# already published.
+#
 # Usage: scripts/humanode-version.sh
 #
 # A release is then tagged `npm-v<SDK version>`, for example `npm-v1045.2.0`,

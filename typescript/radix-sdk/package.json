@@ -1,6 +1,6 @@
 {
   "name": "@humanode-hyperlane/radix-sdk",
-  "version": "1045.2.7",
+  "version": "1045.2.8",
   "description": "Hyperlane TypeScript SDK for the Radix Hyperlane SDK module",
   "keywords": [
     "blockchain",

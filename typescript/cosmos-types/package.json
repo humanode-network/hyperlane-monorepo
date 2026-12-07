@@ -1,6 +1,6 @@
 {
   "name": "@humanode-hyperlane/cosmos-types",
-  "version": "1045.2.7",
+  "version": "1045.2.8",
   "description": "Hyperlane TypeScript SDK types for the Cosmos Hyperlane SDK module",
   "keywords": [
     "blockchain",
