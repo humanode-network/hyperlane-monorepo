@@ -1,5 +1,6 @@
 import { expect } from 'chai';
 
+import { Token } from '../token/Token.js';
 import { TokenStandard } from '../token/TokenStandard.js';
 
 import { WarpCoreConfigSchema } from './types.js';
@@ -82,6 +83,33 @@ describe('WarpCoreConfigSchema.options.sealevel.altAddresses', () => {
           },
         },
       },
+    });
+    expect(result.success).to.equal(false);
+  });
+});
+
+describe('WarpCoreConfigSchema.tokens displaySymbol and displayName', () => {
+  it("keeps them next to the token's own symbol and name", () => {
+    const parsed = WarpCoreConfigSchema.parse({
+      tokens: [{ ...SOME_TOKEN, displaySymbol: 'TST-L', displayName: 'Label' }],
+    });
+    const token = new Token({ ...parsed.tokens[0], connections: undefined });
+    expect(token.symbol).to.equal('TST');
+    expect(token.name).to.equal('Test');
+    expect(token.displaySymbol).to.equal('TST-L');
+    expect(token.displayName).to.equal('Label');
+  });
+
+  it('leaves them unset when the config has none', () => {
+    const parsed = WarpCoreConfigSchema.parse({ tokens: [SOME_TOKEN] });
+    const token = new Token({ ...parsed.tokens[0], connections: undefined });
+    expect(token.displaySymbol).to.equal(undefined);
+    expect(token.displayName).to.equal(undefined);
+  });
+
+  it('rejects an empty displaySymbol', () => {
+    const result = WarpCoreConfigSchema.safeParse({
+      tokens: [{ ...SOME_TOKEN, displaySymbol: '' }],
     });
     expect(result.success).to.equal(false);
   });

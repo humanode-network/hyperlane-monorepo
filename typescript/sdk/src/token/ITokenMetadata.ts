@@ -32,6 +32,20 @@ export const TokenConfigSchema = z.object({
   decimals: ZUint.lt(256).describe('The decimals value (e.g. 18 for Eth)'),
   symbol: z.string().min(1).describe('The symbol of the token'),
   name: z.string().min(1).describe('The name of the token'),
+  displaySymbol: z
+    .string()
+    .min(1)
+    .optional()
+    .describe(
+      'A symbol to show for the token in place of its own, which stays in symbol: a label for display only, never passed to wallets or matched on',
+    ),
+  displayName: z
+    .string()
+    .min(1)
+    .optional()
+    .describe(
+      'A name to show for the token in place of its own, which stays in name: a label for display only, never passed to wallets or matched on',
+    ),
   addressOrDenom: z
     .string()
     .min(1)

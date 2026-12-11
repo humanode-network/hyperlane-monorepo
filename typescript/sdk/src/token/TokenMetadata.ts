@@ -71,6 +71,8 @@ export class TokenMetadata implements ITokenMetadata {
   declare decimals: TokenArgs['decimals'];
   declare symbol: TokenArgs['symbol'];
   declare name: TokenArgs['name'];
+  declare displaySymbol: TokenArgs['displaySymbol'];
+  declare displayName: TokenArgs['displayName'];
   declare addressOrDenom: TokenArgs['addressOrDenom'];
   declare collateralAddressOrDenom: TokenArgs['collateralAddressOrDenom'];
   declare igpTokenAddressOrDenom: TokenArgs['igpTokenAddressOrDenom'];
