@@ -1,6 +1,6 @@
 {
   "name": "@humanode-hyperlane/sealevel-sdk",
-  "version": "1045.2.9",
+  "version": "1045.2.10",
   "description": "Hand-crafted Solana/SVM client for Hyperlane Sealevel programs",
   "keywords": [
     "hyperlane",
