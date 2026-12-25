@@ -25,7 +25,10 @@ enum CategorizedResponse<R> {
     NonRetryableErr(HttpClientError),
 }
 
-const METHODS_TO_NOT_RETRY: &[&str] = &["eth_estimateGas"];
+/// Gas estimation is not retried when the call itself fails: another endpoint
+/// would execute it against the same state and fail the same way. An endpoint's
+/// own error (an empty balance, an outage) is retried on the next endpoint.
+const METHODS_TO_NOT_RETRY_ON_EXECUTION_ERROR: &[&str] = &["eth_estimateGas"];
 const METHOD_TO_NOT_RETRY_WHEN_NOT_SUPPORTED: &[&str] = &["eth_feeHistory"];
 const METHODS_TO_NOT_RETRY_ON_REVERT: &[&str] =
     &["eth_call", "eth_sendTransaction", "eth_sendRawTransaction"];
@@ -68,7 +71,8 @@ fn categorize_client_response<R>(
 
         Err(JsonRpcError(e)) => {
             let msg = e.message.to_ascii_lowercase().replace('_', " ");
-            if METHODS_TO_NOT_RETRY.contains(&method)
+            if (METHODS_TO_NOT_RETRY_ON_EXECUTION_ERROR.contains(&method)
+                && is_execution_error(e.code, &msg))
                 || (METHOD_TO_NOT_RETRY_WHEN_NOT_SUPPORTED.contains(&method)
                     && (msg.contains("support")
                         || msg.contains("invalid type")
@@ -94,6 +98,80 @@ fn categorize_client_response<R>(
                 warn!(provider_host, error=%e, "Retryable JsonRpcError in http provider");
                 RetryableErr(JsonRpcError(e))
             }
+        }
+    }
+}
+
+/// Whether a JSON-RPC error reports the call's own execution failing, as nodes
+/// word it (`msg` lowercased), rather than the endpoint failing to serve it.
+fn is_execution_error(code: i64, msg: &str) -> bool {
+    code == 3
+        || [
+            "revert",
+            "gas required exceeds",
+            "out of gas",
+            "insufficient funds",
+            "invalid opcode",
+            "always failing transaction",
+        ]
+        .iter()
+        .any(|needle| msg.contains(needle))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn json_rpc_error(code: i64, message: &str) -> Result<(), HttpClientError> {
+        Err(HttpClientError::JsonRpcError(
+            serde_json::from_value(serde_json::json!({ "code": code, "message": message }))
+                .expect("valid JSON-RPC error"),
+        ))
+    }
+
+    /// `None` for a category other than these two.
+    fn is_retryable(method: &str, code: i64, message: &str) -> Option<bool> {
+        match categorize_client_response("test", method, json_rpc_error(code, message)) {
+            CategorizedResponse::RetryableErr(_) => Some(true),
+            CategorizedResponse::NonRetryableErr(_) => Some(false),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn gas_estimation_moves_past_an_endpoint_error() {
+        for (code, message) in [
+            (10, "User balance exceeded"),
+            (-32603, "internal error"),
+            (-32000, "header not found"),
+            (-32000, "execution timeout"),
+        ] {
+            assert_eq!(
+                is_retryable("eth_estimateGas", code, message),
+                Some(true),
+                "{message}"
+            );
+        }
+    }
+
+    #[test]
+    fn gas_estimation_stops_at_an_execution_error() {
+        for (code, message) in [
+            (3, "execution reverted"),
+            (
+                -32000,
+                "execution reverted: ERC20: transfer amount exceeds balance",
+            ),
+            (-32000, "gas required exceeds allowance (30000000)"),
+            (-32000, "insufficient funds for gas * price + value"),
+            (-32015, "VM execution error: out of gas"),
+            (-32000, "invalid opcode: INVALID"),
+        ] {
+            assert_eq!(
+                is_retryable("eth_estimateGas", code, message),
+                Some(false),
+                "{message}"
+            );
         }
     }
 }
